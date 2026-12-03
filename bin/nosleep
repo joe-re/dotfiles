@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# nosleep — 蓋を閉じてもMacをスリープさせないモードを切り替える（pmset disablesleep）
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+nosleep — 蓋を閉じてもMacをスリープさせないモードを切り替える
+
+Usage:
+  nosleep on       スリープを無効化する（蓋を閉じても動き続ける）
+  nosleep off      元に戻す（通常どおりスリープする）
+  nosleep status   現在の状態を表示（引数なしと同じ）
+
+on にすると off にするまで有効なままになる。
+蓋を閉じたままバッグに入れると熱がこもるので、使い終わったら off に戻すこと。
+EOF
+}
+
+set_disablesleep() { # <0|1>
+  # 端末があれば sudo、なければ（Claude Code の ! 実行など）GUI のパスワードダイアログで認証する
+  if (exec </dev/tty) 2>/dev/null; then
+    sudo pmset -a disablesleep "$1"
+  else
+    osascript -e "do shell script \"pmset -a disablesleep $1\" with administrator privileges" >/dev/null
+  fi
+}
+
+is_enabled() {
+  pmset -g | grep -Eq '^[[:space:]]*SleepDisabled[[:space:]]+1'
+}
+
+print_status() {
+  if is_enabled; then
+    echo "nosleep: ON（蓋を閉じてもスリープしない）"
+  else
+    echo "nosleep: OFF（通常どおりスリープする）"
+  fi
+}
+
+case "${1:-status}" in
+  on)
+    set_disablesleep 1
+    print_status
+    ;;
+  off)
+    set_disablesleep 0
+    print_status
+    ;;
+  status)
+    print_status
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac
