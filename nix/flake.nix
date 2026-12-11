@@ -25,7 +25,8 @@
 
   outputs = { self, nixpkgs, home-manager, system-manager, crit, herdr, ... }:
     let
-      mkHome = { system, username, homeDirectory }:
+      # hostModules: extra home-manager modules for that host only (hosts/*.nix).
+      mkHome = { system, username, homeDirectory, hostModules ? [ ] }:
         home-manager.lib.homeManagerConfiguration {
           pkgs = import nixpkgs { inherit system; };
           extraSpecialArgs = {
@@ -38,7 +39,7 @@
               home.username = username;
               home.homeDirectory = homeDirectory;
             }
-          ];
+          ] ++ hostModules;
         };
     in
     {
@@ -57,6 +58,7 @@
           system = "x86_64-linux";
           username = "joe-re";
           homeDirectory = "/home/joe-re";
+          hostModules = [ ./hosts/evo-x3.nix ];
         };
 
         # macOS — adjust entry name / system / username / homeDirectory per machine.
