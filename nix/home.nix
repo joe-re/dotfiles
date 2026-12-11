@@ -57,6 +57,34 @@ in
         -p StandardOutput=null -p StandardError=null \
         ghostty "$@"
     '')
+    # macOS-style pbcopy / pbpaste. Under WSL they use the Windows clipboard
+    # through PowerShell (clip.exe mangles non-ASCII text); elsewhere they use
+    # wl-clipboard or xclip if installed.
+    (writeShellScriptBin "pbcopy" ''
+      if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+        cd /mnt/c && exec powershell.exe -NoProfile -NonInteractive -Command \
+          '[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); Set-Clipboard -Value ([Console]::In.ReadToEnd())'
+      elif [ -n "''${WAYLAND_DISPLAY-}" ] && command -v wl-copy >/dev/null; then
+        exec wl-copy
+      elif command -v xclip >/dev/null; then
+        exec xclip -selection clipboard
+      else
+        echo "pbcopy: no clipboard tool found" >&2; exit 1
+      fi
+    '')
+    (writeShellScriptBin "pbpaste" ''
+      if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+        cd /mnt/c && powershell.exe -NoProfile -NonInteractive -Command \
+          '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Out.Write((Get-Clipboard -Raw))' \
+          | sed 's/\r$//'
+      elif [ -n "''${WAYLAND_DISPLAY-}" ] && command -v wl-paste >/dev/null; then
+        exec wl-paste --no-newline
+      elif command -v xclip >/dev/null; then
+        exec xclip -selection clipboard -o
+      else
+        echo "pbpaste: no clipboard tool found" >&2; exit 1
+      fi
+    '')
   ];
 
   # Wire ~/dotfiles/config/* → ~/.config/* via out-of-store symlinks.
