@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# llm: drive the Strata LLM server that runs on the Windows host, from WSL.
+#
+# Strata serves one model per server, so switching models means restarting it
+# with another saved preset. This script does that through WSL interop and
+# keeps the Claude Code environment (`strata connect claude-code`) in step.
+#
+#   llm list                 saved presets
+#   llm use <preset>         restart the server with <preset> and wait until it serves
+#   llm status               what is serving now
+#   llm stop                 stop the server (frees the shared GPU memory)
+#   llm env                  print the Claude Code env for the running model (key masked)
+#   llm claude [args...]     run Claude Code against the local model
+#   llm strata <args...>     run any strata command on Windows
+#
+# Presets are created on Windows with `strata launch ... --save-preset <name>`.
+# Use preset names without spaces.
+set -euo pipefail
+
+# Where install.ps1 puts the CLI; cmd.exe expands %LOCALAPPDATA% itself.
+STRATA_CMD=${LLM_STRATA_CMD:-'%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd'}
+CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/llm
+ENV_CACHE=$CACHE_DIR/claude-env.json
+DEFAULT_URL=${LLM_URL:-http://127.0.0.1:8080}   # presets are expected to use this port
+WAIT_SECONDS=${LLM_WAIT_SECONDS:-1800}   # first start of a preset can download and pack for a long time
+
+die() { echo "llm: $*" >&2; exit 1; }
+
+command -v cmd.exe >/dev/null 2>&1 || die "cmd.exe not found: this script only works inside WSL with Windows interop"
+
+# Run strata on Windows. cmd.exe warns about a UNC cwd, so run it from C:.
+strata() {
+  (cd /mnt/c && cmd.exe /d /c "$STRATA_CMD" "$@") | tr -d '\r'
+}
+
+# Read one key of the cached env JSON.
+env_value() {
+  python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["env"].get(sys.argv[2], ""))' "$ENV_CACHE" "$1"
+}
+
+server_url() {
+  if [[ -f $ENV_CACHE ]]; then env_value ANTHROPIC_BASE_URL; else echo "$DEFAULT_URL"; fi
+}
+
+wait_healthy() {
+  local url=$1 waited=0
+  printf 'llm: waiting for %s to serve' "$url" >&2
+  until curl -fsS -o /dev/null --max-time 5 "$url/health" 2>/dev/null; do
+    (( waited >= WAIT_SECONDS )) && { echo >&2; die "the server did not answer /health within ${WAIT_SECONDS}s (see: llm status)"; }
+    sleep 5; waited=$((waited + 5)); printf '.' >&2
+  done
+  echo " ok" >&2
+}
+
+# Save the Claude Code env of the running launch (url, key, model, context).
+refresh_env() {
+  mkdir -p "$CACHE_DIR"
+  local tmp
+  tmp=$(mktemp "$CACHE_DIR/env.XXXXXX")
+  chmod 600 "$tmp"
+  if ! strata connect claude-code --output json --show-key >"$tmp"; then
+    rm -f "$tmp"; die "strata connect claude-code failed (is a model serving? see: llm status)"
+  fi
+  python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))["env"]["ANTHROPIC_BASE_URL"]' "$tmp" 2>/dev/null \
+    || { rm -f "$tmp"; die "unexpected output from strata connect claude-code"; }
+  mv "$tmp" "$ENV_CACHE"
+}
+
+cmd_use() {
+  [[ $# -eq 1 ]] || die "usage: llm use <preset>   (see: llm list)"
+  local preset=$1
+  [[ $preset != *" "* ]] || die "preset names with spaces are not supported"
+  rm -f "$ENV_CACHE"
+  strata launch --preset "$preset" --restart --no-tui
+  wait_healthy "$DEFAULT_URL"
+  refresh_env
+  echo "llm: serving preset '$preset' (model $(env_value ANTHROPIC_MODEL), context $(env_value CLAUDE_CODE_MAX_CONTEXT_TOKENS))"
+}
+
+cmd_claude() {
+  [[ -f $ENV_CACHE ]] || refresh_env
+  curl -fsS -o /dev/null --max-time 5 "$(server_url)/health" 2>/dev/null \
+    || die "no model is serving at $(server_url) (start one with: llm use <preset>)"
+  local -a assignments
+  mapfile -t assignments < <(python3 -I -c '
+import json, sys
+for k, v in json.load(open(sys.argv[1]))["env"].items():
+    print(f"{k}={v}")' "$ENV_CACHE")
+  exec env "${assignments[@]}" claude "$@"
+}
+
+cmd_env() {
+  [[ -f $ENV_CACHE ]] || refresh_env
+  python3 -I -c '
+import json, sys
+for k, v in json.load(open(sys.argv[1]))["env"].items():
+    if k == "ANTHROPIC_AUTH_TOKEN" and len(v) > 8:
+        v = v[:6] + "..." + v[-2:]
+    print(f"{k}={v}")' "$ENV_CACHE"
+}
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+
+sub=${1:-}
+[[ $# -gt 0 ]] && shift
+case $sub in
+  list)   strata launch --list-presets ;;
+  use)    cmd_use "$@" ;;
+  status) strata launch --status ;;
+  stop)   strata launch --stop; rm -f "$ENV_CACHE" ;;
+  env)    cmd_env ;;
+  claude) cmd_claude "$@" ;;
+  strata) strata "$@" ;;
+  ""|-h|--help|help) usage ;;
+  *) die "unknown command '$sub' (see: llm help)" ;;
+esac
