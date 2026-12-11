@@ -134,5 +134,35 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
+  # WSL only: AutoHotkey runs on Windows at login, before WSL may be up, so
+  # copy the script to the Windows profile instead of reading it via
+  # \\wsl.localhost. The Startup shortcut points at the copy; reload
+  # AutoHotkey (#SingleInstance Force) whenever the script changes.
+  home.activation.autohotkey = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+        winHome=$(cd /mnt/c && /mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')
+        if [ -n "$winHome" ]; then
+          ahkSrc="${dotfiles}/config/autohotkey/ime-toggle.ahk"
+          ahkDir="$(/usr/bin/wslpath "$winHome")/.config/autohotkey"
+          if ! cmp -s "$ahkSrc" "$ahkDir/ime-toggle.ahk"; then
+            run mkdir -p "$ahkDir"
+            run cp "$ahkSrc" "$ahkDir/ime-toggle.ahk"
+            # Launch through Start-Process: an .exe run directly (or via
+            # `cmd /c start`) passes its handles on to AutoHotkey, and the
+            # interop relay then blocks activation until AutoHotkey exits.
+            ahkExe="$winHome\AppData\Local\Programs\AutoHotkey\v2\AutoHotkey64.exe"
+            ahkScript=$(/usr/bin/wslpath -w "$ahkDir/ime-toggle.ahk")
+            if [ -z "''${DRY_RUN-}" ]; then
+              (cd /mnt/c && /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
+                "Start-Process -FilePath '$ahkExe' -ArgumentList '\"$ahkScript\"'" \
+                </dev/null >/dev/null 2>&1) || true
+            fi
+          fi
+        fi
+      fi
+    ''
+  );
+
   programs.home-manager.enable = true;
 }
