@@ -52,6 +52,13 @@
           homeDirectory = "/home/masatonoguchi";
         };
 
+        # WSL2 (Ubuntu)
+        "EVO-X3" = mkHome {
+          system = "x86_64-linux";
+          username = "joe-re";
+          homeDirectory = "/home/joe-re";
+        };
+
         # macOS — adjust entry name / system / username / homeDirectory per machine.
         # system: "aarch64-darwin" for Apple Silicon, "x86_64-darwin" for Intel.
         "macbook" = mkHome {
