@@ -29,6 +29,15 @@ in
     ghostty                     # macOS uses the .app from ghostty.org
     hackgen-nf-font             # fonts referenced by config/ghostty/config
     nerd-fonts.jetbrains-mono
+    # Shells here do not source hm-session-vars.sh, so load it (fcitx5's
+    # GTK_IM_MODULE etc.) before starting ghostty, detached and quiet.
+    (writeShellScriptBin "ghostty-launch" ''
+      . "${config.home.profileDirectory}/etc/profile.d/hm-session-vars.sh"
+      # GTK4 only scans its own store path for IM modules; point it at
+      # fcitx5-gtk's libim-fcitx5.so in the profile.
+      export GTK_PATH="${config.home.profileDirectory}/lib/gtk-4.0''${GTK_PATH:+:$GTK_PATH}"
+      exec setsid -f ghostty "$@" >/dev/null 2>&1
+    '')
   ];
 
   # Wire ~/dotfiles/config/* → ~/.config/* via out-of-store symlinks.
@@ -69,6 +78,43 @@ in
   targets.genericLinux = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     enable = true;
     gpu.enable = true;
+  };
+
+  # Japanese input for Linux GUI apps (ghostty under WSLg): the Windows IME
+  # does not reach WSLg windows, so run fcitx5 + mozc on the Linux side.
+  i18n.inputMethod = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    enable = true;
+    type = "fcitx5";
+    fcitx5 = {
+      addons = with pkgs; [ fcitx5-mozc fcitx5-gtk ];
+      # The stock unit hangs off graphical-session.target, which never starts
+      # under WSL; fcitx5-wslg below replaces it.
+      systemd.enable = false;
+      settings.inputMethod = {
+        GroupOrder."0" = "Default";
+        "Groups/0" = {
+          Name = "Default";
+          "Default Layout" = "us";
+          DefaultIM = "mozc";
+        };
+        "Groups/0/Items/0".Name = "keyboard-us";
+        "Groups/0/Items/1".Name = "mozc";
+      };
+    };
+  };
+
+  systemd.user.services.fcitx5-wslg = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    Unit.Description = "Fcitx5 input method (WSLg)";
+    Service = {
+      # WSLg's compositor refuses zwp_input_method_v1, and fcitx5 quits when
+      # that connection drops, so stay on XWayland. GTK apps still reach
+      # fcitx5 over D-Bus through GTK_IM_MODULE=fcitx.
+      ExecStart = "${config.i18n.inputMethod.package}/bin/fcitx5 --disable=wayland,waylandim";
+      Environment = [ "DISPLAY=:0" ];
+      Restart = "on-failure";
+      RestartSec = 3;
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 
   programs.home-manager.enable = true;
