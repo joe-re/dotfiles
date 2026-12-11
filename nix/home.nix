@@ -43,6 +43,8 @@ in
     })
     hackgen-nf-font             # fonts referenced by config/ghostty/config
     nerd-fonts.jetbrains-mono
+    # Fallback for symbols neither font has, e.g. Claude Code's "⏵⏵" (U+23F5).
+    (noto-fonts.override { variants = [ "NotoSansSymbols2" ]; })
     # GTK_PATH above: GTK4 only scans its own store path for IM modules,
     # so point it at fcitx5-gtk's libim-fcitx5.so in the profile.
     #
