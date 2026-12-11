@@ -43,11 +43,17 @@ in
     })
     hackgen-nf-font             # fonts referenced by config/ghostty/config
     nerd-fonts.jetbrains-mono
-    # Start ghostty detached from the calling shell, without its log spam.
     # GTK_PATH above: GTK4 only scans its own store path for IM modules,
     # so point it at fcitx5-gtk's libim-fcitx5.so in the profile.
+    #
+    # Start ghostty as a transient systemd user unit, without its log spam.
+    # `setsid -f` is not enough: when launched via `wsl.exe ... ghostty-launch`
+    # from Win+R, WSL kills the session's processes as wsl.exe exits.
     (writeShellScriptBin "ghostty-launch" ''
-      exec setsid -f ghostty "$@" >/dev/null 2>&1
+      exec systemd-run --user --collect --quiet \
+        -E PATH -E WAYLAND_DISPLAY -E DISPLAY -E LANG \
+        -p StandardOutput=null -p StandardError=null \
+        ghostty "$@"
     '')
   ];
 
