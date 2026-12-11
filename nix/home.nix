@@ -26,16 +26,27 @@ in
   ]
   ++ lib.optionals pkgs.stdenv.isLinux [
     # Add Linux-only packages here
-    ghostty                     # macOS uses the .app from ghostty.org
+    # macOS uses the .app from ghostty.org. Shells here do not source
+    # hm-session-vars.sh, so bake fcitx5's IM variables into the binary
+    # itself: however ghostty is started, Japanese input works.
+    (symlinkJoin {
+      name = "ghostty-fcitx";
+      paths = [ ghostty ];
+      nativeBuildInputs = [ makeWrapper ];
+      postBuild = ''
+        wrapProgram $out/bin/ghostty \
+          --set GTK_IM_MODULE fcitx \
+          --set QT_IM_MODULE fcitx \
+          --set XMODIFIERS @im=fcitx \
+          --prefix GTK_PATH : "${config.home.profileDirectory}/lib/gtk-4.0"
+      '';
+    })
     hackgen-nf-font             # fonts referenced by config/ghostty/config
     nerd-fonts.jetbrains-mono
-    # Shells here do not source hm-session-vars.sh, so load it (fcitx5's
-    # GTK_IM_MODULE etc.) before starting ghostty, detached and quiet.
+    # Start ghostty detached from the calling shell, without its log spam.
+    # GTK_PATH above: GTK4 only scans its own store path for IM modules,
+    # so point it at fcitx5-gtk's libim-fcitx5.so in the profile.
     (writeShellScriptBin "ghostty-launch" ''
-      . "${config.home.profileDirectory}/etc/profile.d/hm-session-vars.sh"
-      # GTK4 only scans its own store path for IM modules; point it at
-      # fcitx5-gtk's libim-fcitx5.so in the profile.
-      export GTK_PATH="${config.home.profileDirectory}/lib/gtk-4.0''${GTK_PATH:+:$GTK_PATH}"
       exec setsid -f ghostty "$@" >/dev/null 2>&1
     '')
   ];
