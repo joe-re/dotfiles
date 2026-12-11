@@ -1,4 +1,5 @@
-{ config, lib, pkgs, ... }:
+# sshUser / hostPlatform come from flake.nix (extraSpecialArgs) per host.
+{ config, lib, pkgs, sshUser, hostPlatform, ... }:
 
 let
   authorizedKeys = lib.splitString "\n"
@@ -20,8 +21,9 @@ let
     PubkeyAuthentication yes
     AuthorizedKeysFile /etc/ssh/system-manager/authorized_keys.d/%u
 
-    # Restrict source IPs to RFC1918 private ranges + loopback.
-    AllowUsers *@10.0.0.0/8 *@172.16.0.0/12 *@192.168.0.0/16 *@127.0.0.0/8
+    # Restrict source IPs to RFC1918 private ranges, Tailscale's CGNAT
+    # range (100.64.0.0/10) and loopback.
+    AllowUsers *@10.0.0.0/8 *@172.16.0.0/12 *@192.168.0.0/16 *@100.64.0.0/10 *@127.0.0.0/8
 
     # Disabled: Nix-built sshd's PAM lib chokes on Ubuntu's @include
     # directives in /etc/pam.d/sshd. Pubkey auth doesn't need PAM.
@@ -40,13 +42,13 @@ let
 in
 {
   config = {
-    nixpkgs.hostPlatform = "aarch64-linux";
+    nixpkgs.hostPlatform = hostPlatform;
 
     environment.systemPackages = [ pkgs.openssh ];
 
     environment.etc = {
       "ssh/system-manager/sshd_config".source = sshdConfig;
-      "ssh/system-manager/authorized_keys.d/masatonoguchi" = {
+      "ssh/system-manager/authorized_keys.d/${sshUser}" = {
         source = authorizedKeysFile;
         mode = "0644";
       };

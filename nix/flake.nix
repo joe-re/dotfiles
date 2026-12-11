@@ -68,9 +68,30 @@
         };
       };
 
-      # system-manager: sshd (Linux only)
-      systemConfigs.default = system-manager.lib.makeSystemConfig {
-        modules = [ ./modules/ssh.nix ];
-      };
+      # system-manager: sshd (Linux only). Entry names match `hostname -s`,
+      # like homeConfigurations; `default` stays as the Raspberry Pi's alias.
+      systemConfigs =
+        let
+          mkSystem = { hostPlatform, sshUser }:
+            system-manager.lib.makeSystemConfig {
+              modules = [ ./modules/ssh.nix ];
+              extraSpecialArgs = { inherit hostPlatform sshUser; };
+            };
+          raspi5 = mkSystem {
+            hostPlatform = "aarch64-linux";
+            sshUser = "masatonoguchi";
+          };
+        in
+        {
+          default = raspi5;
+          "masatonoguchi-raspi5" = raspi5;
+
+          # WSL2: reached from the Mac over Tailscale (Windows-side client,
+          # networkingMode=mirrored).
+          "EVO-X3" = mkSystem {
+            hostPlatform = "x86_64-linux";
+            sshUser = "joe-re";
+          };
+        };
     };
 }

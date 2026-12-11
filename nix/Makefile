@@ -44,11 +44,11 @@ home-news:
 # === system-manager (system-scope: sshd) ===
 sys-switch:
 	sudo $(NIX) run $(NIX_FLAGS) github:numtide/system-manager -- \
-	  switch --flake '.#default'
+	  switch --flake '.#$(HOST)'
 
 sys-dry:
 	sudo $(NIX) run $(NIX_FLAGS) github:numtide/system-manager -- \
-	  build --flake '.#default'
+	  build --flake '.#$(HOST)'
 
 sys-status:
 	systemctl status sshd-system-manager --no-pager
