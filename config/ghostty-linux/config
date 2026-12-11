@@ -1,0 +1,7 @@
+# Linux-only ghostty settings, loaded from config/ghostty/config.
+# ~/.config/ghostty-platform links here only on Linux (nix/home.nix),
+# so macOS skips this file.
+
+# Ghostty on Linux pastes with Ctrl+Shift+V only; make Ctrl+V paste too.
+# Ctrl+V then no longer reaches apps (vim block select, zsh quoted-insert).
+keybind = ctrl+v=paste_from_clipboard

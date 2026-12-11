@@ -26,3 +26,8 @@ macos-option-as-alt = true
 # TERM
 term = "xterm-256color"
 
+
+# Platform-specific settings: home.nix links ~/.config/ghostty-platform to
+# config/ghostty-<os>. No such dir sits next to the repo copy, so on a host
+# without the link `?` skips it.
+config-file = ?../ghostty-platform/config

@@ -75,6 +75,12 @@ in
       config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/ghostty";
     "herdr/config.toml".source =
       config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/herdr/config.toml";
+  } // lib.optionalAttrs pkgs.stdenv.isLinux {
+    # Included from config/ghostty/config via `config-file = ?../ghostty-platform/config`.
+    # The link name differs from the repo dir on purpose: ghostty also resolves
+    # the include next to the symlink's target, where ghostty-linux would match.
+    "ghostty-platform".source =
+      config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/ghostty-linux";
   };
 
   # Claude Code looks for skills under ~/.claude/skills (not under XDG).
