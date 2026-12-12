@@ -1,5 +1,13 @@
+# Linux: ~/.profile is bash-only, so add what it would (~/.local/bin holds
+# mise there). home-manager's session variables (SSH_AUTH_SOCK, fcitx5, ...)
+# are not sourced by any shell otherwise.
+[[ -d "$HOME/.local/bin" && ":$PATH:" != *":$HOME/.local/bin:"* ]] && export PATH="$HOME/.local/bin:$PATH"
+[ -f ~/.nix-profile/etc/profile.d/hm-session-vars.sh ] && . ~/.nix-profile/etc/profile.d/hm-session-vars.sh
+# ssh-agent user service (nix/hosts/evo-x3.nix), for ssh-add and friends.
+[[ -z "$SSH_AUTH_SOCK" && -S "$XDG_RUNTIME_DIR/ssh-agent" ]] && export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/ssh-agent"
+
 alias vim=nvim
-eval "$(mise activate zsh)"
+command -v mise >/dev/null && eval "$(mise activate zsh)"
 
 # Prompt: starship (installed via nix/home.nix)
 command -v starship >/dev/null && eval "$(starship init zsh)"
