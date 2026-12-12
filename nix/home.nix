@@ -17,6 +17,7 @@ in
     ripgrep   # telescope live_grep
     fd        # telescope find_files
     fzf       # fuzzy finder (Ctrl+T / Ctrl+R / Alt+C)
+    starship  # zsh prompt (initialized in config/zsh/zshrc)
     marp-cli  # markdown presentation converter (used by marp.nvim)
     critPkg   # local-first code review UI for AI agents
     herdrPkg  # terminal workspace manager for AI coding agents
