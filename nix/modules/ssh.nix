@@ -44,7 +44,11 @@ in
   config = {
     nixpkgs.hostPlatform = hostPlatform;
 
-    environment.systemPackages = [ pkgs.openssh ];
+    # No environment.systemPackages = [ pkgs.openssh ]: the unit below calls
+    # sshd/ssh-keygen by store path, and putting Nix's ssh client first in
+    # PATH makes it read Ubuntu's /etc/ssh/ssh_config, whose
+    # "GSSAPIAuthentication yes" it does not support (a warning on every ssh
+    # and git push). Clients stay Ubuntu's /usr/bin/ssh.
 
     environment.etc = {
       "ssh/system-manager/sshd_config".source = sshdConfig;
