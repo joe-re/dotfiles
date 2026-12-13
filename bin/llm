@@ -15,6 +15,8 @@
 #   llm hermes [args...]     run Hermes Agent against the local model
 #                            (Hermes profile LLM_HERMES_PROFILE, default "strata";
 #                            settings merged from LLM_HERMES_OVERRIDES)
+#   llm hermes-sync          rewrite that profile's config.yaml now (llm use does
+#                            it too), so plain `hermes -p strata` gets the settings
 #   llm strata <args...>     run any strata command on Windows
 #
 # Presets are created on Windows with `strata launch ... --save-preset <name>`.
@@ -91,6 +93,9 @@ cmd_use() {
   strata launch --preset "$preset" --restart --no-tui
   wait_healthy "$DEFAULT_URL"
   refresh_env
+  if command -v hermes >/dev/null 2>&1; then
+    ( sync_hermes ) || echo "llm: warning: could not update the Hermes profile (retry: llm hermes-sync)" >&2
+  fi
   echo "llm: serving preset '$preset' (model $(env_value ANTHROPIC_MODEL), context $(env_value CLAUDE_CODE_MAX_CONTEXT_TOKENS))"
 }
 
@@ -128,19 +133,12 @@ assert d["ok"] and [f for f in d["files"] if f["path"].endswith("config.yaml")]'
   mv "$tmp" "$HERMES_CACHE"
 }
 
-cmd_hermes() {
+# Write the Hermes profile's config.yaml: Strata's file for the running
+# launch with LLM_HERMES_OVERRIDES merged in. Plain `hermes -p strata` reads
+# this file too, so `llm use` and `llm hermes-sync` call this as well.
+sync_hermes() {
   command -v hermes >/dev/null 2>&1 || die "hermes not found (installed by nix/home.nix)"
   [[ -f $HERMES_CACHE ]] || refresh_hermes
-  local url
-  url=$(python3 -I -c '
-import json, re, sys
-d = json.load(open(sys.argv[1]))
-text = next(f["text"] for f in d["files"] if f["path"].endswith("config.yaml"))
-m = re.search(r"^\s*base_url:\s*(\S+)", text, re.M)
-print(m.group(1).removesuffix("/v1") if m else "")' "$HERMES_CACHE")
-  curl -fsS -o /dev/null --max-time 5 "${url:-$DEFAULT_URL}/health" 2>/dev/null \
-    || die "no model is serving at ${url:-$DEFAULT_URL} (start one with: llm use <preset>)"
-
   local home=${HERMES_HOME:-$HOME/.hermes}
   local dir=$home/profiles/$HERMES_PROFILE
   if [[ ! -d $dir ]]; then
@@ -179,6 +177,19 @@ if old != text:
         os.replace(path, path + ".bak")
     with open(path, "w") as f:
         f.write(text)' "$HERMES_CACHE" "$dir/config.yaml" "$LLM_HERMES_OVERRIDES"
+}
+
+cmd_hermes() {
+  sync_hermes
+  local url
+  url=$(python3 -I -c '
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+text = next(f["text"] for f in d["files"] if f["path"].endswith("config.yaml"))
+m = re.search(r"^\s*base_url:\s*(\S+)", text, re.M)
+print(m.group(1).removesuffix("/v1") if m else "")' "$HERMES_CACHE")
+  curl -fsS -o /dev/null --max-time 5 "${url:-$DEFAULT_URL}/health" 2>/dev/null \
+    || die "no model is serving at ${url:-$DEFAULT_URL} (start one with: llm use <preset>)"
 
   local -a assignments
   mapfile -t assignments < <(python3 -I -c '
@@ -198,7 +209,7 @@ for k, v in json.load(open(sys.argv[1]))["env"].items():
     print(f"{k}={v}")' "$ENV_CACHE"
 }
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
 sub=${1:-}
 [[ $# -gt 0 ]] && shift
@@ -210,6 +221,7 @@ case $sub in
   env)    cmd_env ;;
   claude) cmd_claude "$@" ;;
   hermes) cmd_hermes "$@" ;;
+  hermes-sync) refresh_hermes; sync_hermes; echo "llm: updated ${HERMES_HOME:-$HOME/.hermes}/profiles/$HERMES_PROFILE/config.yaml" ;;
   strata) strata "$@" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command '$sub' (see: llm help)" ;;
