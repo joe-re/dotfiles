@@ -4,9 +4,9 @@
 # else replaces Strata's value.
 
 agent:
-  # Qwen4-35B-A3B thinks at "high" by default, which costs minutes per turn on
-  # the Radeon 8060S. Strata offers off/low/high/xhigh for this model.
-  reasoning_effort: low
+  # Strata offers off/low/high/xhigh for Qwen4-35B-A3B. "low" answers faster on
+  # the Radeon 8060S, but "high" is kept for the quality of the work.
+  reasoning_effort: high
 
 auxiliary:
   compression:
