@@ -1,0 +1,22 @@
+# Merged by `llm hermes` over the config.yaml that Strata generates for the
+# "strata" Hermes profile (Strata's file is rewritten on every launch, so
+# settings that must survive go here). Mappings merge key by key; anything
+# else replaces Strata's value.
+
+agent:
+  # Qwen4-35B-A3B thinks at "high" by default, which costs minutes per turn on
+  # the Radeon 8060S. Strata offers off/low/high/xhigh for this model.
+  reasoning_effort: low
+
+auxiliary:
+  compression:
+    # Summarize the conversation with a cloud model so compression does not
+    # compete with the main turn for the iGPU. Uses the ChatGPT/Codex
+    # subscription login of the default profile (~/.hermes/auth.json, which
+    # profiles fall back to); no API key in this repo.
+    provider: openai-codex
+    model: gpt-6-luna
+    base_url: ""
+    reasoning_effort: low
+    context_length: 200000
+    timeout: 300

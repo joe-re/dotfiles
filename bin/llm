@@ -11,6 +11,10 @@
 #   llm stop                 stop the server (frees the shared GPU memory)
 #   llm env                  print the Claude Code env for the running model (key masked)
 #   llm claude [args...]     run Claude Code against the local model
+#                            (accept edits + Bash sandbox, see LLM_CLAUDE_SETTINGS)
+#   llm hermes [args...]     run Hermes Agent against the local model
+#                            (Hermes profile LLM_HERMES_PROFILE, default "strata";
+#                            settings merged from LLM_HERMES_OVERRIDES)
 #   llm strata <args...>     run any strata command on Windows
 #
 # Presets are created on Windows with `strata launch ... --save-preset <name>`.
@@ -21,8 +25,21 @@ set -euo pipefail
 STRATA_CMD=${LLM_STRATA_CMD:-'%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd'}
 CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/llm
 ENV_CACHE=$CACHE_DIR/claude-env.json
+HERMES_CACHE=$CACHE_DIR/hermes.json
+# `llm hermes` keeps its own Hermes profile, so plain `hermes` (default
+# profile) keeps whatever provider you set with `hermes model`. llm rewrites
+# that profile's config.yaml to match the running preset: edit it via Strata,
+# not by hand.
+HERMES_PROFILE=${LLM_HERMES_PROFILE:-strata}
+# Settings merged over Strata's config.yaml (reasoning effort, compression
+# model, ...). Set LLM_HERMES_OVERRIDES= (empty) to use Strata's file as is.
+LLM_HERMES_OVERRIDES=${LLM_HERMES_OVERRIDES-$(dirname "$(readlink -f "$0")")/../config/hermes/strata-overrides.yaml}
 DEFAULT_URL=${LLM_URL:-http://127.0.0.1:8080}   # presets are expected to use this port
 WAIT_SECONDS=${LLM_WAIT_SECONDS:-1800}   # first start of a preset can download and pack for a long time
+# Auto mode needs Anthropic's server-side check, which a local model cannot
+# pass, so `llm claude` uses accept edits plus the Bash sandbox instead.
+# Set LLM_CLAUDE_SETTINGS= (empty) to run with your normal settings only.
+LLM_CLAUDE_SETTINGS=${LLM_CLAUDE_SETTINGS-$(dirname "$(readlink -f "$0")")/../config/claude/llm-settings.json}
 
 die() { echo "llm: $*" >&2; exit 1; }
 
@@ -70,7 +87,7 @@ cmd_use() {
   [[ $# -eq 1 ]] || die "usage: llm use <preset>   (see: llm list)"
   local preset=$1
   [[ $preset != *" "* ]] || die "preset names with spaces are not supported"
-  rm -f "$ENV_CACHE"
+  rm -f "$ENV_CACHE" "$HERMES_CACHE"
   strata launch --preset "$preset" --restart --no-tui
   wait_healthy "$DEFAULT_URL"
   refresh_env
@@ -86,7 +103,89 @@ cmd_claude() {
 import json, sys
 for k, v in json.load(open(sys.argv[1]))["env"].items():
     print(f"{k}={v}")' "$ENV_CACHE")
-  exec env "${assignments[@]}" claude "$@"
+  local -a extra=()
+  if [[ -n $LLM_CLAUDE_SETTINGS ]]; then
+    [[ -f $LLM_CLAUDE_SETTINGS ]] || die "settings file not found: $LLM_CLAUDE_SETTINGS"
+    extra=(--settings "$LLM_CLAUDE_SETTINGS")
+  fi
+  exec env "${assignments[@]}" claude "${extra[@]}" "$@"
+}
+
+# Save Strata's Hermes settings for the running launch (config.yaml + env).
+refresh_hermes() {
+  mkdir -p "$CACHE_DIR"
+  local tmp
+  tmp=$(mktemp "$CACHE_DIR/hermes.XXXXXX")
+  chmod 600 "$tmp"
+  if ! strata connect hermes --output json --show-key >"$tmp"; then
+    rm -f "$tmp"; die "strata connect hermes failed (is a model serving? see: llm status)"
+  fi
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] and [f for f in d["files"] if f["path"].endswith("config.yaml")]' "$tmp" 2>/dev/null \
+    || { rm -f "$tmp"; die "unexpected output from strata connect hermes"; }
+  mv "$tmp" "$HERMES_CACHE"
+}
+
+cmd_hermes() {
+  command -v hermes >/dev/null 2>&1 || die "hermes not found (installed by nix/home.nix)"
+  [[ -f $HERMES_CACHE ]] || refresh_hermes
+  local url
+  url=$(python3 -I -c '
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+text = next(f["text"] for f in d["files"] if f["path"].endswith("config.yaml"))
+m = re.search(r"^\s*base_url:\s*(\S+)", text, re.M)
+print(m.group(1).removesuffix("/v1") if m else "")' "$HERMES_CACHE")
+  curl -fsS -o /dev/null --max-time 5 "${url:-$DEFAULT_URL}/health" 2>/dev/null \
+    || die "no model is serving at ${url:-$DEFAULT_URL} (start one with: llm use <preset>)"
+
+  local home=${HERMES_HOME:-$HOME/.hermes}
+  local dir=$home/profiles/$HERMES_PROFILE
+  if [[ ! -d $dir ]]; then
+    hermes profile create "$HERMES_PROFILE" --no-alias \
+      --description "local model served by Strata (managed by llm)" >&2 \
+      || die "could not create the Hermes profile '$HERMES_PROFILE'"
+  fi
+  [[ -d $dir ]] || die "Hermes profile directory not found: $dir"
+  if [[ -n $LLM_HERMES_OVERRIDES && ! -f $LLM_HERMES_OVERRIDES ]]; then
+    die "overrides file not found: $LLM_HERMES_OVERRIDES"
+  fi
+  # Strata's file is the whole config (merge: false); merge our overrides into
+  # it and write the result only on change.
+  python3 -I -c '
+import json, os, sys
+import yaml
+d = json.load(open(sys.argv[1]))
+text = next(f["text"] for f in d["files"] if f["path"].endswith("config.yaml"))
+path = sys.argv[2]
+if sys.argv[3]:
+    def merge(base, over):
+        for k, v in over.items():
+            if isinstance(v, dict) and isinstance(base.get(k), dict):
+                merge(base[k], v)
+            else:
+                base[k] = v
+        return base
+    over = yaml.safe_load(open(sys.argv[3])) or {}
+    text = yaml.safe_dump(merge(yaml.safe_load(text) or {}, over), sort_keys=False, allow_unicode=True)
+try:
+    old = open(path).read()
+except FileNotFoundError:
+    old = None
+if old != text:
+    if old is not None:
+        os.replace(path, path + ".bak")
+    with open(path, "w") as f:
+        f.write(text)' "$HERMES_CACHE" "$dir/config.yaml" "$LLM_HERMES_OVERRIDES"
+
+  local -a assignments
+  mapfile -t assignments < <(python3 -I -c '
+import json, sys
+for k, v in json.load(open(sys.argv[1]))["env"].items():
+    print(f"{k}={v}")' "$HERMES_CACHE")
+  exec env "${assignments[@]}" hermes --profile "$HERMES_PROFILE" "$@"
 }
 
 cmd_env() {
@@ -99,7 +198,7 @@ for k, v in json.load(open(sys.argv[1]))["env"].items():
     print(f"{k}={v}")' "$ENV_CACHE"
 }
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 sub=${1:-}
 [[ $# -gt 0 ]] && shift
@@ -107,9 +206,10 @@ case $sub in
   list)   strata launch --list-presets ;;
   use)    cmd_use "$@" ;;
   status) strata launch --status ;;
-  stop)   strata launch --stop; rm -f "$ENV_CACHE" ;;
+  stop)   strata launch --stop; rm -f "$ENV_CACHE" "$HERMES_CACHE" ;;
   env)    cmd_env ;;
   claude) cmd_claude "$@" ;;
+  hermes) cmd_hermes "$@" ;;
   strata) strata "$@" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command '$sub' (see: llm help)" ;;
