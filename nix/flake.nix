@@ -21,9 +21,14 @@
     herdr = {
       url = "github:ogulcancelik/herdr";
     };
+
+    # Nous Research's Hermes Agent (not in nixpkgs)
+    hermes = {
+      url = "github:NousResearch/hermes-agent";
+    };
   };
 
-  outputs = { self, nixpkgs, home-manager, system-manager, crit, herdr, ... }:
+  outputs = { self, nixpkgs, home-manager, system-manager, crit, herdr, hermes, ... }:
     let
       # hostModules: extra home-manager modules for that host only (hosts/*.nix).
       mkHome = { system, username, homeDirectory, hostModules ? [ ] }:
@@ -32,6 +37,7 @@
           extraSpecialArgs = {
             critPkg = crit.packages.${system}.default;
             herdrPkg = herdr.packages.${system}.default;
+            hermesPkg = hermes.packages.${system}.default;
           };
           modules = [
             ./home.nix

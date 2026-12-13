@@ -1,4 +1,4 @@
-{ config, pkgs, lib, critPkg, herdrPkg, ... }:
+{ config, pkgs, lib, critPkg, herdrPkg, hermesPkg, ... }:
 
 let
   dotfiles = "${config.home.homeDirectory}/dotfiles";
@@ -21,12 +21,14 @@ in
     marp-cli  # markdown presentation converter (used by marp.nvim)
     critPkg   # local-first code review UI for AI agents
     herdrPkg  # terminal workspace manager for AI coding agents
+    hermesPkg # Hermes Agent (Nous Research), e.g. against the local Strata model
   ]
   ++ lib.optionals pkgs.stdenv.isDarwin [
     # Add macOS-only packages here
   ]
   ++ lib.optionals pkgs.stdenv.isLinux [
     # Add Linux-only packages here
+    socat     # Claude Code's Bash sandbox (with bubblewrap) on Linux; used by `llm claude`
     # macOS uses the .app from ghostty.org. Shells here do not source
     # hm-session-vars.sh, so bake fcitx5's IM variables into the binary
     # itself: however ghostty is started, Japanese input works.
