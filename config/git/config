@@ -42,3 +42,9 @@
 [ghq]
   root = ~/.ghq
   root = ~/.go/src
+[credential "https://github.com"]
+	helper = 
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !gh auth git-credential
