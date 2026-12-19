@@ -27,6 +27,9 @@ rex.bind("repeat/shift+l", "pane.resize", { amount = 10, direction = "right" })
 -- iTerm2 GlobalKeyMap: shift+enter sends a newline (0x0a, ctrl+j)
 rex.bind("shift+enter", "pane.send_key", { key = "ctrl+j" })
 
+-- Copy mode, entered as in tmux (shift+cmd+c still works)
+rex.bind("ctrl+t>[", "pane.copy_mode.enter")
+
 -- Sessions and sidebar
 rex.bind("ctrl+t>b", "client.sidebar.toggle")
 rex.bind("ctrl+t>s", "session.switch")
