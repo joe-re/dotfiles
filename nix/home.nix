@@ -162,14 +162,21 @@ in
   };
 
   systemd.user.services.fcitx5-wslg = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-    Unit.Description = "Fcitx5 input method (WSLg)";
+    Unit = {
+      Description = "Fcitx5 input method (WSLg)";
+      # Keep retrying while WSLg's X server is down; don't hit the start limit.
+      StartLimitIntervalSec = 0;
+    };
     Service = {
       # WSLg's compositor refuses zwp_input_method_v1, and fcitx5 quits when
       # that connection drops, so stay on XWayland. GTK apps still reach
       # fcitx5 over D-Bus through GTK_IM_MODULE=fcitx.
       ExecStart = "${config.i18n.inputMethod.package}/bin/fcitx5 --disable=wayland,waylandim";
       Environment = [ "DISPLAY=:0" ];
-      Restart = "on-failure";
+      # When WSLg restarts its X server (e.g. after sleep), fcitx5 logs
+      # "All display connections are gone" and exits with status 0, which
+      # on-failure does not restart.
+      Restart = "always";
       RestartSec = 3;
     };
     Install.WantedBy = [ "default.target" ];
