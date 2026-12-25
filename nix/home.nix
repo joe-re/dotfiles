@@ -205,5 +205,27 @@ in
     ''
   );
 
+  # Run bin/dev-cleanup once a day (macOS): removes worktrees whose PR is merged
+  # and prunes the Docker build cache. Log: ~/Library/Logs/dev-cleanup.log
+  launchd.agents.dev-cleanup = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${dotfiles}/bin/dev-cleanup" "run" ];
+      StartCalendarInterval = [ { Hour = 12; Minute = 0; } ];
+      StandardOutPath = "${config.home.homeDirectory}/Library/Logs/dev-cleanup.log";
+      StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/dev-cleanup.log";
+      EnvironmentVariables.PATH = lib.concatStringsSep ":" [
+        "${config.home.profileDirectory}/bin"
+        "${config.home.homeDirectory}/.asdf/shims"
+        "/opt/homebrew/bin"
+        "/usr/local/bin"
+        "/usr/bin"
+        "/bin"
+        "/usr/sbin"
+        "/sbin"
+      ];
+    };
+  };
+
   programs.home-manager.enable = true;
 }

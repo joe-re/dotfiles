@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# dev-cleanup — 役目を終えた git worktree と Docker のビルドキャッシュを掃除してディスクを空ける
+set -uo pipefail
+
+usage() {
+  cat <<'EOF'
+dev-cleanup — 役目を終えた git worktree と Docker のビルドキャッシュを掃除する
+
+Usage:
+  dev-cleanup plan   削除対象を表示するだけで、何も消さない（引数なしと同じ）
+  dev-cleanup run    実際に削除する
+
+worktree は、次をすべて満たすものだけ削除する（ブランチは残す）:
+  - ブランチの PR が GitHub 上で MERGED
+  - ローカルの HEAD が、その PR の最終コミットと同じ
+  - 未コミットの変更がない
+  - その中を作業ディレクトリにしているプロセスがなく、起動中のコンテナにもマウントされていない
+
+Docker は、ビルドキャッシュ全部と、作成から DEV_CLEANUP_IMAGE_AGE 以上たった未使用イメージを削除する。
+ボリュームには触らない。
+
+環境変数:
+  DEV_CLEANUP_ROOT          リポジトリを探すディレクトリ（既定: ~/dev）
+  DEV_CLEANUP_IMAGE_AGE     未使用イメージを消すまでの猶予（既定: 24h）
+  DEV_CLEANUP_IGNORE_DIRTY  未コミットの変更として数えないパス（: 区切り、リポジトリのルートからの相対パス）。
+                            ここに書いたパスの変更は、worktree と一緒に消える
+EOF
+}
+
+ROOT="${DEV_CLEANUP_ROOT:-$HOME/dev}"
+IMAGE_AGE="${DEV_CLEANUP_IMAGE_AGE:-24h}"
+IGNORE_DIRTY="${DEV_CLEANUP_IGNORE_DIRTY:-}"
+
+MODE="${1:-plan}"
+case "$MODE" in
+  plan|run) ;;
+  -h|--help|help) usage; exit 0 ;;
+  *) usage >&2; exit 1 ;;
+esac
+
+log() { printf '%s\n' "$*"; }
+
+free_space() { df -h "$HOME" | awk 'NR==2 {print $4 " 空き (" $5 " 使用)"}'; }
+
+# 使用中のディレクトリ: 自分のプロセスの作業ディレクトリと、起動中のコンテナのマウント元
+BUSY_PATHS=""
+collect_busy_paths() {
+  BUSY_PATHS="$(lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
+  if docker_ready; then
+    local ids
+    ids="$(docker ps -q 2>/dev/null)"
+    if [ -n "$ids" ]; then
+      # shellcheck disable=SC2086
+      BUSY_PATHS="$BUSY_PATHS
+$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null | sort -u)"
+    fi
+  fi
+}
+
+is_busy() { # <worktree>
+  local wt="$1" p
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in "$wt"|"$wt"/*) return 0 ;; esac
+  done <<<"$BUSY_PATHS"
+  return 1
+}
+
+# 未コミットの変更のうち、DEV_CLEANUP_IGNORE_DIRTY に無いものを出力する
+dirty_paths() { # <worktree>
+  local wt="$1" line path skip ig
+  git -C "$wt" status --porcelain 2>/dev/null | while IFS= read -r line; do
+    path="${line:3}"
+    skip=0
+    if [ -n "$IGNORE_DIRTY" ]; then
+      while IFS= read -r -d ':' ig; do
+        [ -n "$ig" ] && [ "$path" = "$ig" ] && skip=1
+      done <<<"$IGNORE_DIRTY:"
+    fi
+    [ "$skip" = 1 ] || printf '%s\n' "$path"
+  done
+}
+
+docker_ready() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+
+REMOVED=0
+CANDIDATES=0
+
+clean_worktrees_of() { # <main repo>
+  local repo="$1" wt branch head merged_heads dirty
+  git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | tail -n +2 |
+    while IFS= read -r wt; do
+      [ -d "$wt" ] || continue
+      branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)" || continue # detached は対象外
+      head="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || continue
+      merged_heads="$(cd "$repo" && gh pr list --head "$branch" --state merged --json headRefOid -q '.[].headRefOid' 2>/dev/null)"
+      printf '%s\n' "$merged_heads" | grep -qx "$head" || continue
+      dirty="$(dirty_paths "$wt")"
+      if [ -n "$dirty" ]; then
+        log "  残す（未コミットあり）: $wt"
+        continue
+      fi
+      if is_busy "$wt"; then
+        log "  残す（使用中）: $wt"
+        continue
+      fi
+      if [ "$MODE" = plan ]; then
+        log "  削除対象: $wt [$branch]"
+        echo candidate >>"$COUNT_FILE"
+        continue
+      fi
+      # ここまでで残っている差分は DEV_CLEANUP_IGNORE_DIRTY のものだけなので --force で消す
+      if git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1; then
+        log "  削除: $wt [$branch]"
+        echo removed >>"$COUNT_FILE"
+      else
+        log "  削除に失敗: $wt"
+      fi
+    done
+  [ "$MODE" = run ] && git -C "$repo" worktree prune 2>/dev/null
+  return 0
+}
+
+clean_worktrees() {
+  log "== worktree ($ROOT)"
+  if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+    log "  gh が使えないのでスキップ（PR の状態を確認できない）"
+    return
+  fi
+  local repo
+  for repo in "$ROOT"/*/; do
+    repo="${repo%/}"
+    [ -d "$repo/.git" ] || continue # .git がディレクトリ = worktree の親リポジトリ
+    clean_worktrees_of "$repo"
+  done
+  CANDIDATES="$(grep -c candidate "$COUNT_FILE" 2>/dev/null || true)"
+  REMOVED="$(grep -c removed "$COUNT_FILE" 2>/dev/null || true)"
+  if [ "$MODE" = plan ]; then log "  削除対象: ${CANDIDATES:-0} 個"; else log "  削除: ${REMOVED:-0} 個"; fi
+}
+
+clean_docker() {
+  log "== Docker"
+  if ! docker_ready; then
+    log "  Docker が動いていないのでスキップ"
+    return
+  fi
+  if [ "$MODE" = plan ]; then
+    docker system df 2>/dev/null | sed 's/^/  /'
+    log "  run ではビルドキャッシュ全部と、$IMAGE_AGE 以上前に作られた未使用イメージを削除する"
+    return
+  fi
+  log "  ビルドキャッシュ: $(docker builder prune -a -f 2>&1 | tail -1)"
+  log "  未使用イメージ: $(docker image prune -a -f --filter "until=$IMAGE_AGE" 2>&1 | tail -1)"
+}
+
+clean_pnpm_store() {
+  [ "$MODE" = run ] || return 0
+  [ "${REMOVED:-0}" -gt 0 ] 2>/dev/null || return 0
+  command -v pnpm >/dev/null 2>&1 || return 0
+  log "== pnpm store"
+  log "  $(cd "$HOME" && pnpm store prune 2>&1 | grep -E '^Removed .* packages' | tail -1)"
+}
+
+COUNT_FILE="$(mktemp -t dev-cleanup)"
+trap 'rm -f "$COUNT_FILE"' EXIT
+
+log "dev-cleanup $MODE — $(date '+%Y-%m-%d %H:%M:%S')"
+log "開始時: $(free_space)"
+collect_busy_paths
+clean_worktrees
+clean_docker
+clean_pnpm_store
+log "終了時: $(free_space)"
