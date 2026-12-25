@@ -1,11 +1,11 @@
 ---
 name: codex-review
-description: herdr の同じタブ（隣のペイン）で動いている Codex に、現在の変更のコードレビューを依頼する。結果を受け取って指摘ごとに修正要否を判断し、要修正なら直して再レビューを依頼する。指摘が無くなるまで繰り返す。/codex-review や「codex にレビューしてもらって」「隣の codex にレビュー依頼」で使う。
+description: herdr または Rex の同じタブ（隣のペイン）で動いている Codex に、現在の変更のコードレビューを依頼する。結果を受け取って指摘ごとに修正要否を判断し、要修正なら直して再レビューを依頼する。指摘が無くなるまで繰り返す。/codex-review や「codex にレビューしてもらって」「隣の codex にレビュー依頼」で使う。
 ---
 
 # codex-review
 
-herdr 上で隣にいる Codex にレビューを頼み、指摘の判断・修正・再レビューまでを回します。
+herdr または Rex の上で隣にいる Codex にレビューを頼み、指摘の判断・修正・再レビューまでを回します。
 
 ## 入力
 
@@ -16,33 +16,60 @@ herdr 上で隣にいる Codex にレビューを頼み、指摘の判断・修�
 
 ## 前提
 
-- `HERDR_ENV=1` で、`HERDR_PANE_ID`・`HERDR_TAB_ID` が設定されていること。無ければ herdr の外なので、その旨を伝えて終わります。
-- herdr のサブコマンドは `--help` が効かないことがあります。使い方は下記のとおりです。
-  - `herdr agent list` … JSON で全エージェントを返す（`agent`・`agent_status`・`pane_id`・`tab_id`・`cwd`）
-  - `herdr agent prompt <PANE> <TEXT> [--wait] [--until <状態>]... [--timeout <ms>]` … プロンプトを送信して Enter まで押す
-  - `herdr agent wait <PANE> [--until <状態>]... [--timeout <ms>]` … 状態（`idle`/`working`/`blocked`/`done`）になるまで待つ
-  - `herdr agent get <PANE>` … 1 つのエージェントの状態を JSON で返す
-  - `herdr agent read <PANE> --lines <N> --format text` … 画面の出力を読む
-  - `herdr agent send-keys <PANE> <KEY>...` … キーを送る（`y`、`esc`、`enter` など）
+herdr と Rex のどちらかの中で動いていること。どちらで動いているかは環境変数で見分け、以降の手順ではその列のコマンドを使います。
+
+- **herdr**：`HERDR_ENV=1` で、`HERDR_PANE_ID`・`HERDR_TAB_ID` が設定されている。
+- **Rex**：`REX_BLOCK` が設定されている。
+- どちらでもなければ、その旨を伝えて終わります。両方が設定されていたら、どちらのペインを見るかユーザーに聞きます。
+
+| 操作 | herdr | Rex |
+| --- | --- | --- |
+| 一覧を見る | `herdr agent list` | `rex-agent list` |
+| 状態を見る | `herdr agent get <PANE>` | `rex-agent get <BLOCK>` |
+| 依頼を送る | `herdr agent prompt <PANE> <TEXT>` | `rex-agent prompt <BLOCK> <FILE>` |
+| 状態を待つ | `herdr agent wait <PANE> --until <状態>... --timeout <ミリ秒>` | `rex-agent wait <BLOCK> --until <状態>... --timeout <秒>` |
+| 画面を読む | `herdr agent read <PANE> --lines <N> --format text` | `rex capture -b <BLOCK> --trim \| tail -n <N>` |
+| キーを送る | `herdr agent send-keys <PANE> <KEY>...` | `rex send-key -b <BLOCK> <KEY>...` |
+
+以降、相手のペインの ID（herdr の `pane_id`、Rex の `block_id`）を `$CODEX` と書きます。
+
+- **herdr**
+  - サブコマンドは `--help` が効かないことがあります。使い方は上の表のとおりです。
+  - `herdr agent list` と `herdr agent get` は JSON を返します（`agent`・`agent_status`・`pane_id`・`tab_id`・`cwd`）。
+  - 状態は `idle`/`working`/`blocked`/`done`/`unknown` です。
+  - `herdr agent prompt` は、送信して Enter まで押します。`--wait --until <状態> --timeout <ミリ秒>` を付けると、その状態になるまで待ちます。
+- **Rex**
+  - `rex-agent` は `~/dotfiles/bin` にある補助スクリプトです（`rex-agent --help`）。Rex には herdr の `agent` に当たるコマンドが無いので、これで補います。
+  - `rex-agent list` は、同じタブにある自分以外のペインを、タブ区切りで 1 行ずつ返します（`block_id`・`app`・`state`・`kind`・`program`・`cwd`）。`app` は Claude Code なら `claude-code`、Codex なら `codex` です。
+  - 状態は `idle`/`working`/`blocked`/`done`/`error` です。`rex-agent list` の `-` と `rex-agent get` の `none` は、プログラムが状態を報告していないことを表します。`-`・`none`・`error` は、以降の手順で herdr の `unknown` と同じに扱います。
+  - `rex-agent prompt` は、ファイルの中身を貼り付けて Enter まで押します。待ちはしないので、続けて `rex-agent wait` を呼びます。
+  - `rex-agent wait` は、なった状態を 1 行で出します。時間切れなら `timeout` を出して終了コード 1 で終わります。
+  - Rex のコマンドの詳しい使い方は `rex` スキル（`rex skill show`）にあります。
 
 ## 手順
 
 ### 1. Codex のペインを見つける
 
-`herdr agent list` から、`agent == "codex"` かつ `tab_id == $HERDR_TAB_ID` のものを探します。
+herdr では、`herdr agent list` から、`agent == "codex"` かつ `tab_id == $HERDR_TAB_ID` のものを探します。Rex では、`rex-agent list` から、`app` が `codex` のものを探します（同じタブの、自分以外のペインだけが返ります）。
 
 ```bash
+# herdr（pane_id・状態・cwd）
 herdr agent list | jq -r --arg tab "$HERDR_TAB_ID" \
   '.result.agents[] | select(.agent=="codex" and .tab_id==$tab) | [.pane_id, .agent_status, .cwd] | @tsv'
+
+# Rex（block_id・状態・cwd）
+rex-agent list | awk -F'\t' '$2=="codex" {print $1 "\t" $3 "\t" $6}'
 ```
+
+Rex で `app` が `-` でも `program` が `codex` のペインは、状態を報告していない Codex です。候補に入れ、状態は `unknown` として扱います。
 
 - 0 件なら、同じタブに Codex を起動するようユーザーに頼んで終わります。
 - 複数なら、`cwd` が今の作業ディレクトリと同じものを選びます。それでも絞れなければユーザーに聞きます。
 - `cwd` が今の作業ディレクトリと違う場合は、Codex が別の作業ツリーを見ていることになるので、依頼文に絶対パスで作業ディレクトリを書きます。
-- 依頼を送ってよいのは `agent_status` が `idle` か `done` のときだけです。
+- 依頼を送ってよいのは、状態（herdr の `agent_status`、Rex の `state`）が `idle` か `done` のときだけです。
   - `working` は別の作業中、`blocked` は別の作業の承認や質問で止まっている状態です。どちらも割り込まず、ユーザーに確認します（`blocked` の画面に、今回のレビュー用の承認方針（手順 4）を当てはめません）。
-  - `unknown` なら `herdr agent read` で画面を見て、入力待ちだと判断できたときだけ送ります。判断できなければ止めます。
-  - 送信の直前にも `herdr agent get "$CODEX"` で状態を見直します。選んでから時間が空くためです。
+  - `unknown`（Rex では `-`・`none`・`error`）なら画面を読んで、入力待ちだと判断できたときだけ送ります。判断できなければ止めます。
+  - 送信の直前にも状態を見直します（`herdr agent get "$CODEX"`、Rex では `rex-agent get "$CODEX"`）。選んでから時間が空くためです。
 
 ### 2. レビュー対象と結果ファイルを決める
 
@@ -64,7 +91,7 @@ herdr agent list | jq -r --arg tab "$HERDR_TAB_ID" \
 
 ### 3. レビューを依頼する
 
-依頼文は scratchpad にファイルで書き、`"$(cat file)"` で渡します。シェルのクォートで崩れないようにするためです。
+依頼文は scratchpad にファイルで書き、herdr では `"$(cat file)"` で、Rex ではファイルのパスで渡します。シェルのクォートで崩れないようにするためです。
 
 依頼文の型：
 
@@ -88,27 +115,35 @@ Claude Code（同じタブの隣のペイン）からのレビュー依頼です
 送信して、動き出したことを確かめます。
 
 ```bash
+# herdr
 herdr agent prompt "$CODEX" "$(cat "$PROMPT_FILE")" --wait --until working --timeout 30000
+
+# Rex
+rex-agent prompt "$CODEX" "$PROMPT_FILE" && rex-agent wait "$CODEX" --until working --timeout 30
 ```
 
-`agent_prompt_stalled` や `timeout` が返ったら、`herdr agent read "$CODEX" --lines 40 --format text` で画面を見て原因を調べます（入力欄に文字が残っている、モーダルが開いている等）。
+`agent_prompt_stalled` や `timeout` が返ったら、画面を 40 行読んで原因を調べます（入力欄に文字が残っている、モーダルが開いている等）。送り直す前に、依頼文が入力欄に残っていないか、すでに動き出していないかを確かめます。
 
 ### 4. 完了を待つ
 
 Bash の `run_in_background: true` で待ち、終わったら通知を受けます。ポーリングはしません。
 
 ```bash
+# herdr
 herdr agent wait "$CODEX" --until idle --until done --until blocked --timeout 1800000
+
+# Rex
+rex-agent wait "$CODEX" --until idle --until done --until blocked --until error --timeout 1800
 ```
 
-- 終了コードが 0 以外、または JSON に `error` があれば（`timeout`、ペインが消えた等）、画面を読めるなら読んで状況をユーザーに伝え、待ち続けるか聞きます。
-- `blocked` で止まったら、`herdr agent read "$CODEX" --lines 40 --format text` で画面を読み、何を求めているか確かめます。
+- 終了コードが 0 以外、または JSON に `error` があれば（`timeout`、ペインが消えた等）、画面を読めるなら読んで状況をユーザーに伝え、待ち続けるか聞きます。Rex で状態が `error` になったときも同じです。
+- `blocked` で止まったら、画面を 40 行読み、何を求めているか確かめます。
   - 自動で通してよいのは、次のどちらかで、かつ表示されたコマンド全体（引数・リダイレクト・実行先）を見て副作用が無いと言えるものだけです。
     - 今回の結果ファイルへの書き込み
     - 明らかに読み取りだけのコマンド（`git diff`・`git log`・`git show`・`rg`・`cat` など）
   - テストやビルドの実行、ファイル編集、ネットワーク、破壊的な操作、中身の分からないスクリプトは通さず、ユーザーに判断を仰ぎます。
-  - 通すときは、まず承認画面の中身（求められているコマンドや操作）を控えます。そのうえで、画面に出ている「今回だけ許可」の選択肢のキーを、1 回だけ送ります（`herdr agent send-keys "$CODEX" <キー>`）。「以後すべて許可」のような権限を広げる選択肢は選びません。
-  - 送った後は、`herdr agent wait "$CODEX" --until working --until idle --until done --timeout 15000` で状態が動いたことを確かめてから、上の待機に戻ります。`wait` は今の状態が条件に合えばすぐ返るので、確かめずに戻ると同じ `blocked` を拾ってキーを二重に送ってしまいます。
+  - 通すときは、まず承認画面の中身（求められているコマンドや操作）を控えます。そのうえで、画面に出ている「今回だけ許可」の選択肢のキーを、1 回だけ送ります（`herdr agent send-keys "$CODEX" <キー>`、Rex では `rex send-key -b "$CODEX" <キー>`）。「以後すべて許可」のような権限を広げる選択肢は選びません。
+  - 送った後は、`herdr agent wait "$CODEX" --until working --until idle --until done --timeout 15000`（Rex では `rex-agent wait "$CODEX" --until working --until idle --until done --timeout 15`）で状態が動いたことを確かめてから、上の待機に戻ります。`wait` は今の状態が条件に合えばすぐ返るので、確かめずに戻ると同じ `blocked` を拾ってキーを二重に送ってしまいます。
   - 15 秒たっても状態が動かなかったら、画面を読み直して、控えた中身と比べます。
     - 同じ承認画面のままなら、キーを送り直さず、ユーザーに伝えます。
     - 別の承認に進んでいたら、それは新しい要求です。上の基準で改めて判断します。
@@ -120,7 +155,7 @@ herdr agent wait "$CODEX" --until idle --until done --until blocked --timeout 18
 
 - `complete` のときだけ、指摘の判断に進みます。指摘が 0 件なら、それは「問題なし」として扱ってよい結果です。
 - `failed`・`REVIEW-STATUS` が無い・ファイルが無いときは、レビューが終わっていません。「指摘 0 件」として扱わないでください。
-  - `herdr agent read "$CODEX" --lines 200 --format text` で画面を読んで原因を調べ、ユーザーに伝えます。
+  - 画面を 200 行読んで原因を調べ、ユーザーに伝えます。
   - 原因を直せるなら（対象の SHA が違っていた等）、同じ回の依頼を出し直します。
 
 指摘ごとに、**実際のコードを読んで自分で検証してから**、次のどれかに分けます。Codex の指摘をうのみにしません。

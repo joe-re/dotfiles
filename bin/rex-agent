@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# rex-agent — Rex の同じタブにいるコーディングエージェント（Claude Code・Codex など）に依頼を送り、状態を待つ
+set -uo pipefail
+
+usage() {
+  cat <<'EOF'
+rex-agent — Rex の同じタブにいるコーディングエージェントに依頼を送り、状態を待つ
+
+Usage:
+  rex-agent list
+      自分と同じタブにある、ほかのペインを 1 行ずつ出す（タブ区切り）:
+      block_id  app  state  kind  program  cwd
+      app・state・kind は、ペインのプログラムが報告している状態（OSC 7501）。
+      報告が無ければ "-"。program と cwd は、前面のプロセスのもの。
+  rex-agent get BLOCK
+      状態を "state kind" で出す。報告が無ければ "none -"。
+  rex-agent session BLOCK
+      ペインのプログラムを再開するときのセッション ID（--resume の値）を出す。
+  rex-agent prompt BLOCK FILE
+      FILE の中身を入力欄に貼り付けて、Enter を押す。
+  rex-agent wait BLOCK --until STATE [--until STATE]... [--timeout SEC]
+      状態が STATE のどれかになるまで待ち、なった状態を出す（既定は 1800 秒）。
+      時間切れなら "timeout" を出して 1 で終わる。
+
+state は idle / working / done / blocked / error のどれか。
+EOF
+}
+
+die() { echo "rex-agent: $*" >&2; exit 2; }
+
+command -v rex >/dev/null || die "rex が見つかりません"
+command -v jq >/dev/null || die "jq が見つかりません"
+
+# ペインが報告している状態のうち、ID の無いもの（プログラム自身の状態）を 1 件取り出す
+root_record() {
+  rex block call -b "$1" program_status | jq -c '[.records[] | select(.id == null)][0] // {}'
+}
+
+cmd_list() {
+  [[ -n "${REX_BLOCK:-}" ]] || die "REX_BLOCK がありません（Rex の外で動いています）"
+  local window blocks block record process
+  window=$(rex block inspect "$REX_BLOCK" --json | jq -er '.block.window_id') || die "自分のペインが見つかりません"
+  blocks=$(rex block ls --json | jq -r --arg w "$window" --arg me "$REX_BLOCK" \
+    '.blocks[] | select(.window_id == $w and .block_id != $me) | .block_id') || die "ペインの一覧を取れません"
+  for block in $blocks; do
+    record=$(root_record "$block" 2>/dev/null) || record='{}'
+    process=$(rex block call -b "$block" process 2>/dev/null | jq -c '.foreground // {}') || process='{}'
+    jq -rn --arg b "$block" --argjson r "${record:-{\}}" --argjson p "${process:-{\}}" \
+      '[$b, ($r.effective_app // "-"), ($r.state // "-"), ($r.kind // "-"), ($p.argv0 // $p.name // "-"), ($p.cwd // "-")] | @tsv'
+  done
+}
+
+cmd_get() {
+  local record
+  record=$(root_record "$1") || die "状態を取れません: $1"
+  jq -rn --argjson r "$record" '"\($r.state // "none") \($r.kind // "-")"'
+}
+
+cmd_session() {
+  rex block call -b "$1" program_resume_records | jq -er '
+    [.records[] | select(.chosen)][0].command as $c
+    | ($c | index("--resume")) as $i
+    | if $i == null then empty else $c[$i + 1] end' || die "セッション ID が分かりません: $1"
+}
+
+cmd_prompt() {
+  local block=$1 file=$2
+  [[ -r "$file" ]] || die "読めません: $file"
+  [[ "$block" != "${REX_BLOCK:-}" ]] || die "自分のペインには送りません"
+  # 改行で送信されないよう、貼り付け（bracketed paste）として渡す
+  jq -Rs '{data: ("\u001b[200~" + sub("\n+$"; "") + "\u001b[201~")}' "$file" |
+    rex block call -b "$block" write - >/dev/null || die "貼り付けに失敗しました"
+  sleep 1
+  rex send-key -b "$block" enter || die "Enter を送れません"
+}
+
+cmd_wait() {
+  local block=$1; shift
+  local limit=1800 state want
+  local -a until=()
+  while (($#)); do
+    case "$1" in
+      --until) until+=("${2:?--until に状態がありません}"); shift 2 ;;
+      --timeout) limit=${2:?--timeout に秒数がありません}; shift 2 ;;
+      *) die "分からない引数です: $1" ;;
+    esac
+  done
+  ((${#until[@]})) || die "--until がありません"
+  local end=$((SECONDS + limit))
+  while ((SECONDS < end)); do
+    state=$(cmd_get "$block" | cut -d' ' -f1) || exit 2
+    for want in "${until[@]}"; do
+      [[ "$state" == "$want" ]] && { echo "$state"; return 0; }
+    done
+    sleep 2
+  done
+  echo timeout
+  return 1
+}
+
+case "${1:-}" in
+  list) cmd_list ;;
+  get) cmd_get "${2:?BLOCK がありません}" ;;
+  session) cmd_session "${2:?BLOCK がありません}" ;;
+  prompt) cmd_prompt "${2:?BLOCK がありません}" "${3:?FILE がありません}" ;;
+  wait) shift; cmd_wait "${1:?BLOCK がありません}" "${@:2}" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac
